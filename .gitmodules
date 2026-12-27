@@ -1,0 +1,3 @@
+[submodule "synexia/local-agents"]
+	path = synexia/local-agents
+	url = https://github.com/hsoliwal/claude-code-m3.git
