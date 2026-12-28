@@ -16,6 +16,9 @@ IDS = {"m3-codex-local": "synexiaM3Codex", "m3-claude-local": "synexiaM3Claude"}
 SOURCE_PATHS = ("providers.json", "src", "assets", "tools/materialize.py", "tools/render_badge.py")
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_MEMBERS = 512
+CORE_FILES = frozenset({"cpu-tools.json", "m3_bridge.py", "m3_summary.py", "m3_routes.py", "m3_semantics.py"})
+QUEUE_FILES = CORE_FILES | {"m3_cycle.py", "m3_batch.py"}
+QUEUE_COMMANDS = {"cpuCycle": "cpu-cycle", "cpuBatch": "cpu-batch"}
 
 
 def git(repo, *args):
@@ -64,6 +67,46 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def verify_queue_registry(path):
+    """Check both queue IDs and actions in the same portable registry."""
+    tools = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(tools, list) or any(not isinstance(tool, dict) for tool in tools):
+        raise ValueError("Invalid CPU queue registry.")
+    pairs = [(row.get("id"), row.get("action")) for row in tools
+             if row.get("id") in QUEUE_COMMANDS or row.get("action") in QUEUE_COMMANDS.values()]
+    if len(pairs) != len(QUEUE_COMMANDS) or dict(pairs) != QUEUE_COMMANDS:
+        raise ValueError("CPU queue registry mismatch.")
+
+
+def verify_embedded_cpu(packages, files):
+    """Cross-check both clients against the portable CPU pack before copying."""
+    icons = set()
+    for path in packages:
+        with zipfile.ZipFile(path) as package:
+            entries = set(package.namelist())
+            if len(entries) != len(package.namelist()):
+                raise ValueError("Duplicate VSIX member.")
+            for name, expected in files.items():
+                member = "extension/" + name
+                if member not in entries or hashlib.sha256(package.read(member)).hexdigest() != expected:
+                    raise ValueError("Missing or changed embedded CPU file.")
+            if set(files) == CORE_FILES:
+                if any("extension/" + name in entries for name in QUEUE_FILES - CORE_FILES):
+                    raise ValueError("Unexpected embedded CPU queue file.")
+                continue
+            manifest = json.loads(package.read("extension/package.json"))
+            bars = manifest["contributes"]["viewsContainers"]["activitybar"]
+            if len(bars) != 1 or bars[0]["id"] != IDS[manifest["name"]] + ".tools":
+                raise ValueError("Unexpected activity bar identity.")
+            member = "extension/" + bars[0]["icon"]
+            if member not in entries or not member.endswith(".svg"):
+                raise ValueError("Missing activity bar icon.")
+            icon = package.read(member)
+            if not icon or icon in icons:
+                raise ValueError("Missing or colliding activity bar icon.")
+            icons.add(icon)
+
+
 def verify_packages(dist):
     """Validate distinct installed identities, exact command namespace and CPU manifest."""
     packages = sorted(dist.glob("*.vsix"))
@@ -91,12 +134,19 @@ def verify_packages(dist):
         raise ValueError("Adapter package identity/version mismatch.")
     cpu = dist / "m3-cpu-tools"
     manifest = json.loads((cpu/"manifest.json").read_text(encoding="utf-8"))
-    expected = {"cpu-tools.json", "m3_bridge.py", "m3_summary.py", "m3_routes.py", "m3_semantics.py"}
-    if set(manifest["files"]) != expected or manifest["version"] not in versions:
+    expected = frozenset(manifest["files"])
+    if expected not in {CORE_FILES, QUEUE_FILES} or manifest["version"] not in versions:
         raise ValueError("CPU package manifest mismatch.")
     for name, digest in manifest["files"].items():
         if sha256(cpu/name) != digest:
             raise ValueError("CPU package checksum mismatch.")
+    queue_commands = {ns + "." + key for ns in IDS.values() for key in QUEUE_COMMANDS}
+    required = queue_commands if expected == QUEUE_FILES else set()
+    if commands & queue_commands != required:
+        raise ValueError("CPU queue command set does not match the portable pack.")
+    if expected == QUEUE_FILES:
+        verify_queue_registry(cpu / "cpu-tools.json")
+    verify_embedded_cpu(packages, manifest["files"])
     return packages, [cpu/"manifest.json", *[cpu/name for name in sorted(expected)]]
 
 

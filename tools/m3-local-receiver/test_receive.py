@@ -50,6 +50,8 @@ class ReceiverTests(unittest.TestCase):
                     z.writestr("extension/package.json",json.dumps(
                         {"name":name,"version":"1.2.3","publisher":"synexia-labs",
                          "contributes":{"commands":[{"command":ns+".demo"}]}}))
+                    for member in ("cpu-tools.json","m3_bridge.py","m3_summary.py","m3_routes.py","m3_semantics.py"):
+                        z.writestr("extension/" + member, b"fixture")
             cpu=dist/"m3-cpu-tools";cpu.mkdir()
             files={}
             for name in ("cpu-tools.json","m3_bridge.py","m3_summary.py","m3_routes.py","m3_semantics.py"):
@@ -69,3 +71,100 @@ class ReceiverTests(unittest.TestCase):
                      "contributes":{"commands":[]}}))
             with self.assertRaisesRegex(ValueError,"identity"):
                 receive.verify_packages(dist)
+
+
+class QueuePackageTests(unittest.TestCase):
+    """Public fixtures use the CPU contract only and no private implementation."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dist = Path(temp.name)
+        self.cpu = self.dist / "m3-cpu-tools"
+        self.cpu.mkdir()
+        names = ("m3_bridge.py", "m3_summary.py", "m3_routes.py", "m3_semantics.py",
+                 "m3_cycle.py", "m3_batch.py")
+        self.payload = {name: name.encode() for name in names}
+        self.payload["cpu-tools.json"] = json.dumps([
+            {"id": "cpuCycle", "action": "cpu-cycle"},
+            {"id": "cpuBatch", "action": "cpu-batch"}
+        ]).encode()
+        self.write_cpu()
+        for name in receive.IDS:
+            self.write_extension(name)
+
+    def write_cpu(self):
+        for name, body in self.payload.items():
+            (self.cpu / name).write_bytes(body)
+        files = {name: receive.sha256(self.cpu / name) for name in self.payload}
+        (self.cpu / "manifest.json").write_text(json.dumps({"version": "0.4.12", "files": files}))
+
+    def write_extension(self, name, *, omit=None, drift=None, missing_command=None, icon=None):
+        ns = receive.IDS[name]
+        commands = [{"command": ns + "." + row["id"]} for row in json.loads(self.payload["cpu-tools.json"])
+                    if row["id"] != missing_command]
+        metadata = {"name": name, "version": "0.4.12", "publisher": "synexia-labs",
+                    "contributes": {"commands": commands, "viewsContainers": {
+                        "activitybar": [{"id": ns + ".tools", "icon": name + ".svg"}]}}}
+        with zipfile.ZipFile(self.dist / f"{name}-0.4.12.vsix", "w") as z:
+            z.writestr("extension/package.json", json.dumps(metadata))
+            z.writestr("extension/" + name + ".svg", icon if icon is not None else name.encode())
+            for member, data in self.payload.items():
+                if member != omit:
+                    z.writestr("extension/" + member, b"changed" if member == drift else data)
+
+    def test_complete_queue_profile(self):
+        packages, cpu = receive.verify_packages(self.dist)
+        self.assertEqual(len(packages), 2)
+        self.assertEqual({p.name for p in cpu}, {"manifest.json", *self.payload})
+
+    def test_incomplete_and_unrecognized_cpu_profiles_hold(self):
+        original = self.payload.copy()
+        for omit in ("m3_cycle.py", "m3_batch.py"):
+            self.payload = original.copy()
+            del self.payload[omit]
+            self.write_cpu()
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                receive.verify_packages(self.dist)
+        self.payload = {**original, "unregistered.py": b"unsupported file"}
+        self.write_cpu()
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            receive.verify_packages(self.dist)
+
+    def test_missing_or_changed_embedded_file_holds(self):
+        for kwargs in ({"omit": "m3_cycle.py"}, {"drift": "m3_batch.py"}, {"drift": "cpu-tools.json"}):
+            self.write_extension("m3-codex-local", **kwargs)
+            with self.assertRaisesRegex(ValueError, "embedded CPU"):
+                receive.verify_packages(self.dist)
+
+    def test_missing_queue_command_and_shared_icon_hold(self):
+        self.write_extension("m3-claude-local", missing_command="cpuBatch")
+        with self.assertRaisesRegex(ValueError, "queue command"):
+            receive.verify_packages(self.dist)
+        self.write_extension("m3-claude-local", icon=b"m3-codex-local")
+        with self.assertRaisesRegex(ValueError, "activity bar"):
+            receive.verify_packages(self.dist)
+
+    def test_wrong_registry_action_holds(self):
+        self.payload["cpu-tools.json"] = self.payload["cpu-tools.json"].replace(b"cpu-cycle", b"cpu-other")
+        self.write_cpu()
+        for name in receive.IDS:
+            self.write_extension(name)
+        with self.assertRaisesRegex(ValueError, "registry"):
+            receive.verify_packages(self.dist)
+
+    def test_other_namespaced_commands_remain_compatible(self):
+        registry = json.loads(self.payload["cpu-tools.json"])
+        registry.append({"id": "convergeCorpus", "action": "converge-corpus"})
+        self.payload["cpu-tools.json"] = json.dumps(registry).encode()
+        self.write_cpu()
+        for name in receive.IDS:
+            self.write_extension(name)
+        packages, files = receive.verify_packages(self.dist)
+        self.assertEqual((len(packages), len(files)), (2, 8))
+
+    def test_queue_commands_with_legacy_cpu_manifest_hold(self):
+        del self.payload["m3_batch.py"], self.payload["m3_cycle.py"]
+        self.write_cpu()
+        with self.assertRaisesRegex(ValueError, "queue command"):
+            receive.verify_packages(self.dist)

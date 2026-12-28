@@ -40,3 +40,19 @@ Run the isolated receiver unit tests with:
 ```sh
 python -m unittest discover -s tools/m3-local-receiver -p 'test_*.py' -v
 ```
+
+## Portable CPU pack compatibility
+
+The receiver recognizes the original five-file CPU pack and the extended
+seven-file pack. The latter adds `m3_cycle.py` and `m3_batch.py` together.
+The registry must map `cpuCycle` to `cpu-cycle` and `cpuBatch` to `cpu-batch`.
+Both clients must declare those commands in their own namespaces. Additional
+namespaced commands remain compatible. The queue profile requires a separate
+activity bar identity and a distinct nonempty SVG in each client.
+
+Before copying any output, the receiver checks all embedded CPU files against
+the portable manifest. Missing files, half-upgraded packs, changed bytes,
+duplicate archive entries and inconsistent queue commands stop the build.
+The original pack yields eight artifact hashes in RECEIPT.json. The queue
+pack yields ten. The receipt covers packaging only. It does not certify
+the operation of an IDE or any model.
