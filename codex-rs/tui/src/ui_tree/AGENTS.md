@@ -26,3 +26,8 @@ The visual fixtures live in `../../tests/fixtures/ui_tree/`. The [fixture guide]
 - Use a flat list of facts keyed by numeric authored child path, local line (absent first), fixed kind order and source range or ordinal. Keep one allocation per item and a separate fact for each wrapped line. Order by identity, never screen position. Match source across wraps before comparing line and position.
 - Distinguish allocated space, content, clipping and visible paint. Check terminal placement and ownership against the final buffer and browser boxes against rendered DOM ranges before comparing platforms. Account for overlap, whole graphemes and overflow markers. Empty space alone cannot prove an allocation.
 - Inconsistent local evidence fails capture. Missing or ambiguous evidence is an explicit coverage limit. Record executed assertions and exact cross-platform differences independently of snapshot regeneration. A lost check requires review. Exercise allocation-only and paint-only mutations.
+
+<!-- SYNEXIA-LDD-INHERIT-1 -->
+## Log-Driven Scaffolding Development (LDD)
+
+Apply the [repository LDD rule](../../../../AGENTS.md) to code, tests and documentation in this scope. Start with a chat request or TODO. Trace contracts, imports, callers and callees down to each atom. Log redacted observations on entry, return and failure. Use MOP, M3 and CPULLM on CPU to review gaps. Keep unfinished stubs isolated and preserve working behavior. Verify affected callers and each parent on the way up. A log or summary alone cannot pass a gate. Keep stricter local rules in force.
