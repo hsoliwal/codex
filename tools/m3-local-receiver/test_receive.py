@@ -163,6 +163,30 @@ class QueuePackageTests(unittest.TestCase):
         packages, files = receive.verify_packages(self.dist)
         self.assertEqual((len(packages), len(files)), (2, 8))
 
+    def test_every_declared_cpu_command_is_present_in_each_client(self):
+        registry = json.loads(self.payload["cpu-tools.json"])
+        registry.append({"id": "convergeCorpus", "action": "converge-corpus"})
+        self.payload["cpu-tools.json"] = json.dumps(registry).encode()
+        self.write_cpu()
+        for omitted in receive.IDS:
+            for name in receive.IDS:
+                self.write_extension(name, missing_command="convergeCorpus" if name == omitted else None)
+            with self.subTest(omitted=omitted), self.assertRaisesRegex(ValueError, "registry command"):
+                receive.verify_packages(self.dist)
+
+    def test_duplicate_or_malformed_cpu_registry_rows_hold(self):
+        registry = json.loads(self.payload["cpu-tools.json"])
+        for row in ({"id": "cpuBatch", "action": "other"},
+                    {"id": "third", "action": "cpu-cycle"},
+                    {"id": "third", "action": "   "},
+                    {"id": "invalid.name", "action": "other"},
+                    {"id": ["not", "text"], "action": "other"}):
+            self.payload["cpu-tools.json"] = json.dumps([*registry, row]).encode()
+            self.write_cpu()
+            # Receiver must reject the registry before consulting embedded files.
+            with self.subTest(extra=row), self.assertRaisesRegex(ValueError, "registry"):
+                receive.verify_packages(self.dist)
+
     def test_queue_commands_with_legacy_cpu_manifest_hold(self):
         del self.payload["m3_batch.py"], self.payload["m3_cycle.py"]
         self.write_cpu()

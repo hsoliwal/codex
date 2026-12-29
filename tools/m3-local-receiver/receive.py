@@ -68,14 +68,24 @@ def sha256(path):
 
 
 def verify_queue_registry(path):
-    """Check both queue IDs and actions in the same portable registry."""
+    """Bind required queue actions and unique typed command IDs for both clients."""
     tools = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(tools, list) or any(not isinstance(tool, dict) for tool in tools):
+    if not isinstance(tools, list):
         raise ValueError("Invalid CPU queue registry.")
-    pairs = [(row.get("id"), row.get("action")) for row in tools
-             if row.get("id") in QUEUE_COMMANDS or row.get("action") in QUEUE_COMMANDS.values()]
-    if len(pairs) != len(QUEUE_COMMANDS) or dict(pairs) != QUEUE_COMMANDS:
+    by_id, actions = {}, set()
+    for tool in tools:
+        if not isinstance(tool, dict):
+            raise ValueError("Invalid CPU queue registry.")
+        identifier, action = tool.get("id"), tool.get("action")
+        if (not isinstance(identifier, str) or not re.fullmatch(r"[a-z][A-Za-z0-9]*", identifier)
+                or not isinstance(action, str) or not action.strip()
+                or identifier in by_id or action in actions):
+            raise ValueError("Invalid CPU queue registry.")
+        by_id[identifier] = action
+        actions.add(action)
+    if any(by_id.get(key) != action for key, action in QUEUE_COMMANDS.items()):
         raise ValueError("CPU queue registry mismatch.")
+    return set(by_id)
 
 
 def verify_embedded_cpu(packages, files):
@@ -145,7 +155,10 @@ def verify_packages(dist):
     if commands & queue_commands != required:
         raise ValueError("CPU queue command set does not match the portable pack.")
     if expected == QUEUE_FILES:
-        verify_queue_registry(cpu / "cpu-tools.json")
+        tool_ids = verify_queue_registry(cpu / "cpu-tools.json")
+        required = {ns + "." + key for ns in IDS.values() for key in tool_ids}
+        if not required <= commands:
+            raise ValueError("Missing declared CPU registry command in a client.")
     verify_embedded_cpu(packages, manifest["files"])
     return packages, [cpu/"manifest.json", *[cpu/name for name in sorted(expected)]]
 
